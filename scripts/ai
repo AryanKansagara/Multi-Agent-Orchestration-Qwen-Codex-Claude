@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Orchestration driver. Claude Code plans and reviews; OpenCode runs the executors.
+# Usage: scripts/ai <plan|execute|escalate|review|fix|status> [args]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+P=.orchestration/prompts
+
+die() { echo "error: $*" >&2; exit 1; }
+
+# Which executor agent is TASK-NNN assigned to? Reads the "Assigned model" line
+# under that task heading in TASKS.md.
+assignee() {
+  awk -v id="$1" '
+    $0 ~ "^### "id" " { f=1; next }
+    f && /^### / { exit }
+    f && /Assigned model:/ { gsub(/[^A-Z]/,""); print; exit }
+  ' TASKS.md
+}
+
+# Run an OpenCode agent with a role prompt plus task-specific instructions.
+oc() { opencode run --agent "$1" "$2"; }
+
+cmd=${1:-status}; shift || true
+
+case "$cmd" in
+  plan)
+    [ $# -ge 1 ] || die 'usage: ai plan "<feature description>"'
+    claude "Follow $P/claude-planner.md. Plan this feature and write the tasks into TASKS.md. Do not implement. Feature request: $*"
+    ;;
+
+  execute)
+    id=${1:-}; [ -n "$id" ] || die "usage: ai execute TASK-001"
+    who=$(assignee "$id"); [ -n "$who" ] || die "$id not found in TASKS.md"
+    case "$who" in
+      QWEN)   agent=qwen-executor ;;
+      CODEX)  agent=codex-executor ;;
+      CLAUDE) die "$id is assigned to CLAUDE — implement it in Claude Code directly" ;;
+      *)      die "$id is $who — assign a model before executing" ;;
+    esac
+    echo "==> $id -> $agent"
+    oc "$agent" "Implement $id from TASKS.md. Verify its status is READY first. Follow your role prompt exactly. Run every validation command the task lists. Write the executor report into TASKS.md and set the status to NEEDS_REVIEW. Do not start any other task."
+    ;;
+
+  review)
+    id=${1:-}; [ -n "$id" ] || die "usage: ai review TASK-001"
+    claude "Follow $P/claude-reviewer.md. Review $id: inspect the actual git diff, read the executor report in TASKS.md, verify every acceptance criterion, and record your findings and verdict in the task. Only set COMPLETE if the verdict is APPROVED."
+    ;;
+
+  escalate)
+    id=${1:-}; [ -n "$id" ] || die "usage: ai escalate TASK-001"
+    claude "Follow $P/claude-planner.md. $id is failing. Inspect the task, the current git diff, the validation failures, and the executor report. Decide whether Qwen needs clearer instructions or whether the task should be reassigned to CODEX. Do not escalate merely because a test failed. Record the reason for your decision in the task, and update the assigned model only if you are escalating."
+    ;;
+
+  fix)
+    id=${1:-}; [ -n "$id" ] || die "usage: ai fix TASK-001"
+    who=$(assignee "$id")
+    case "$who" in
+      QWEN)  agent=qwen-executor ;;
+      CODEX) agent=codex-executor ;;
+      *)     die "$id is assigned to $who — no executor to fix with" ;;
+    esac
+    echo "==> fixing $id with $agent"
+    oc "$agent" "Task $id in TASKS.md is CHANGES_REQUESTED. Apply ONLY the corrections listed in its 'Review findings' section. Do not refactor anything else and do not expand scope. Re-run every validation command, update the executor report, and set the status back to NEEDS_REVIEW."
+    ;;
+
+  second-review)
+    id=${1:-}; [ -n "$id" ] || die "usage: ai second-review TASK-001"
+    oc codex-reviewer "Independently review $id. Inspect the git diff and the task's acceptance criteria in TASKS.md. Report findings only — do not modify any file."
+    ;;
+
+  status)
+    echo "branch:  $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '(no git)')"
+    echo "changed: $(git status --porcelain 2>/dev/null | wc -l | tr -d ' ') file(s)"
+    git status --porcelain 2>/dev/null | sed 's/^/         /'
+    echo
+    echo "tasks:"
+    awk '/^### TASK-/ {t=$2; title=$0}
+         t && /Status:/ {s=$0; sub(/.*Status:\*\* /,"",s)}
+         t && /Assigned model:/ {a=$0; sub(/.*Assigned model:\*\* /,"",a);
+           printf "  %-10s %-18s %s\n", t, s, a; t=""}' TASKS.md
+    echo
+    echo "next: review anything NEEDS_REVIEW, execute anything READY, escalate anything BLOCKED"
+    ;;
+
+  *) die "unknown command: $cmd (plan|execute|escalate|review|fix|second-review|status)" ;;
+esac
