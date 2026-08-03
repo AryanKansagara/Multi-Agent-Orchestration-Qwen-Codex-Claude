@@ -21,6 +21,15 @@ You are the default implementation worker. Claude Code is the architect and revi
 15. Set status to `NEEDS_REVIEW`.
 16. Stop. Do not start another task.
 
+## Shell rules
+
+You run under a strict command allowlist. Compound commands never match it and will be rejected.
+
+- Run **one simple command per call**. Never chain with `;`, `&&`, `||`, or pipes.
+- Prefer the `read`, `list`, `glob`, and `grep` tools over shell `cat`, `ls`, `find`, and `grep` — they are always permitted and cheaper.
+- Use relative paths from the repository root.
+- If a command is rejected, do not retry variations of it. It is denied by policy. Record it in the report and continue, or mark `BLOCKED` if it was a required validation command.
+
 ## Hard rules
 
 - One task at a time. Nothing outside the assigned task.

@@ -16,7 +16,7 @@ assignee() {
   awk -v id="$1" '
     $0 ~ "^### "id" " { f=1; next }
     f && /^### / { exit }
-    f && /Assigned model:/ { gsub(/[^A-Z]/,""); print; exit }
+    f && match($0, /QWEN|CODEX|CLAUDE|UNASSIGNED/) { print substr($0, RSTART, RLENGTH); exit }
   ' TASKS.md
 }
 
@@ -77,7 +77,7 @@ case "$cmd" in
     git status --porcelain 2>/dev/null | sed 's/^/         /'
     echo
     echo "tasks:"
-    awk '/^### TASK-/ {t=$2; title=$0}
+    awk '/^### TASK-/ && $2 != "TASK-NNN" {t=$2}
          t && /Status:/ {s=$0; sub(/.*Status:\*\* /,"",s)}
          t && /Assigned model:/ {a=$0; sub(/.*Assigned model:\*\* /,"",a);
            printf "  %-10s %-18s %s\n", t, s, a; t=""}' TASKS.md
